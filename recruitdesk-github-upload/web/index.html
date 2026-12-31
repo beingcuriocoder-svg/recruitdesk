@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RecruitDesk — Multi-Pass JD Alignment & Resume Tailor</title>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- UNIFIED ALIGNMENT PIPELINE BAR -->
+    <header class="pipeline-bar">
+      <div class="pipeline-top">
+        <div class="brand-group">
+          <div class="brand-title">RecruitDesk</div>
+          <div class="pass-stepper" id="passStepper">
+            <span class="pass-step active" data-pass="1">Pass 1: Initial Gaps</span>
+            <span class="pass-arrow">→</span>
+            <span class="pass-step" data-pass="2">Pass 2: Refine</span>
+            <span class="pass-arrow">→</span>
+            <span class="pass-step" data-pass="3">Pass 3: ~95%</span>
+            <span class="pass-arrow">→</span>
+            <span class="pass-step" data-pass="4">Pass 4: 100%</span>
+          </div>
+        </div>
+        <div class="metrics-group">
+          <span class="metric-pill sage" id="topMatchPill">Match: 0%</span>
+          <span class="metric-pill warn" id="topGapsPill">Remaining Gaps: 0</span>
+          <span class="status-toast" id="aiStatus">Ready</span>
+        </div>
+      </div>
+
+      <div class="pipeline-actions">
+        <button class="btn btn-sage" id="startDiagnosisBtn" title="Run explicit Pass 1 diagnosis for the current Resume and JD">Start Diagnosis</button>
+        <button class="btn btn-new" id="runNewGapsBtn" disabled title="Find net-new missing requirements, certifications, or insertion blocks">Add Missing / New Gaps</button>
+        <button class="btn btn-minor" id="runMinorEditsBtn" disabled title="Refine wording, years/dates, tools, and metrics on existing lines">Tweak Existing Lines</button>
+        <button class="btn btn-brass" id="nextPassBtn" disabled title="Apply all pending patches and re-check gaps for the next pass">Next Pass (Approve & Re-Check)</button>
+        <label class="auto-toggle" title="Automatically iterate up to 4 passes until Match % reaches 100% or no patches remain">
+          <input type="checkbox" id="autoIterateToggle" />
+          Auto-Iterate to 100% (Max 4)
+        </label>
+        <button class="btn" id="autoIterateRunBtn" disabled>Run Auto</button>
+        <span class="pipeline-spacer"></span>
+        <button class="btn" id="runFullBtn" title="Run full Step 1 -> Step 2 -> Step 3 alignment">Run Full 3-Step</button>
+        <button class="btn" id="forceRerunBtn" disabled title="Bypass cached Step 3 result">Force Re-Run</button>
+        <button class="btn btn-sage" id="previewResumeBtn">Preview Edited Resume</button>
+      </div>
+      <div class="prompt-banner" id="diagnosisPromptBanner">Idle (Ready to Start) — Load or paste Resume &amp; JD, then click Start Diagnosis.</div>
+    </header>
+
+    <!-- 3-COLUMN WORKSPACE -->
+    <div class="desk-3col">
+      <!-- LEFT: Upload, Status, Exports, Quick Format -->
+      <aside class="col">
+        <div class="upload-box" id="resumeDropZone">
+          <strong>Upload Resume</strong>
+          <span>Drop or click (.DOCX, .PDF, .TXT)</span>
+          <input type="file" id="resumeFile" accept=".docx,.pdf,.txt" hidden />
+        </div>
+
+        <div class="panel-box">
+          <div class="panel-title">
+            <span>Workspace Status</span>
+            <span class="badge ok" id="modeBadge">Trial / Dev Mode</span>
+          </div>
+          <div class="user-profile-row" id="userProfileRow" hidden>
+            <img id="userAvatar" class="user-avatar" alt="User avatar" hidden />
+            <div class="user-meta">
+              <div class="small-note" id="workspaceUserEmail" style="font-weight:700;color:var(--ink);"></div>
+              <button class="btn btn-xs" id="signOutBtn">Sign Out</button>
+            </div>
+          </div>
+          <div class="badge-row" id="envBadges"></div>
+          <div class="small-note" id="workspaceUserNote">Loading workspace…</div>
+          <div class="small-note" id="tenureInfo"></div>
+        </div>
+
+        <div class="panel-box">
+          <div class="panel-title"><span>Download Edited Resume</span></div>
+          <div class="btn-grid">
+            <button class="btn btn-sage" data-export-format="pdf">PDF</button>
+            <button class="btn" data-export-format="docx">DOCX</button>
+            <button class="btn" data-export-format="html">HTML</button>
+            <button class="btn" data-export-format="txt">TXT</button>
+          </div>
+          <div class="cost-hint">Preserves uploaded .DOCX layout · clean export strips highlights</div>
+        </div>
+
+        <div class="panel-box">
+          <div class="panel-title"><span>Line Tools</span></div>
+          <button class="btn" id="polishLineBtn">Polish Selected Line</button>
+          <button class="btn" id="sampleBtn">Load Sample Resume</button>
+        </div>
+
+        <div class="panel-box" style="margin-top:auto;">
+          <div class="panel-title"><span>Quick Format</span></div>
+          <div class="btn-grid">
+            <button class="btn" data-exec="bold"><b>Bold</b></button>
+            <button class="btn" data-exec="italic"><i>Italic</i></button>
+            <button class="btn" data-exec="underline"><u>Underline</u></button>
+            <button class="btn" data-exec="insertUnorderedList">• Bullet</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- CENTER: Line-Numbered Resume + Color Filter Chips -->
+      <main class="col">
+        <div class="resume-head">
+          <div style="display:flex;align-items:baseline;gap:10px;">
+            <h1 class="resume-title">Resume</h1>
+            <span class="status-toast" id="jumpStatus"></span>
+          </div>
+          <div class="filter-chips" id="filterChips">
+            <button class="chip active" data-filter="all">All</button>
+            <button class="chip chip-new" data-filter="new">New (Red)</button>
+            <button class="chip chip-minor" data-filter="minor">Minor/Year (Yellow)</button>
+            <button class="chip" data-filter="unapproved">Unapproved</button>
+            <button class="btn btn-xs" id="centerViewToggleBtn" title="Toggle Clean Final vs Highlighted Diffs">Clean Final</button>
+          </div>
+        </div>
+        <div class="doc-scroll" id="docScroll">
+          <div class="doc-content" id="docContent" contenteditable="true" spellcheck="true"></div>
+        </div>
+      </main>
+
+      <!-- RIGHT: JD Input & Two-Way Gap Sync -->
+      <aside class="col">
+        <div class="upload-box" id="jdDropZone">
+          <strong>Upload / Drag JD</strong>
+          <span>Drop .DOCX, .PDF, .TXT or paste below</span>
+          <input type="file" id="jdFile" accept=".docx,.pdf,.txt" hidden />
+        </div>
+
+        <div class="match-head">
+          <div class="match-title">Matching %</div>
+          <div class="match-num" id="matchPct">0%</div>
+        </div>
+        <div class="pill-bar"><div class="pill-fill" id="matchFill"></div></div>
+
+        <div style="display:flex;gap:6px;">
+          <button class="btn" style="flex:1;" id="pasteJdBtn">Paste JD</button>
+          <button class="btn" id="clearJdBtn">Clear</button>
+        </div>
+
+        <textarea id="jdText" class="jd-area" placeholder="Paste JD lines here (one requirement per line or sentence)..."></textarea>
+        <div class="small-note" id="step3Meta">Step 3: Ready</div>
+        <div class="jd-lines" id="jdLines"></div>
+      </aside>
+    </div>
+
+    <!-- VS CODE-STYLE DOCKED BOTTOM REVIEW DRAWER -->
+    <section class="review-drawer" id="reviewDrawer">
+      <div class="drawer-resize-handle" id="drawerResizeHandle" title="Drag to resize"></div>
+      <div class="drawer-header" id="drawerHeader">
+        <div class="drawer-header-left">
+          <span class="drawer-title" id="drawerTitle">Changes & Approvals (0 pending)</span>
+          <span class="badge ok" id="allReviewedPill" hidden>All changes reviewed</span>
+          <span class="badge" id="matchDeltaBadge">Match: 0%</span>
+        </div>
+        <div class="drawer-header-right">
+          <button class="btn btn-xs btn-new" id="approveAllNewBtn">Approve All New</button>
+          <button class="btn btn-xs btn-minor" id="approveAllMinorBtn">Approve All Minor</button>
+          <button class="btn btn-xs" id="rejectAllBtn">Reject All</button>
+          <button class="btn btn-xs" id="toggleDrawerBtn" title="Minimize / Expand">_</button>
+        </div>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </section>
+  </div>
+
+  <!-- Live Edited Resume Preview Modal -->
+  <div class="modal-backdrop" id="previewModal" hidden>
+    <div class="modal-card modal-wide">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <h2>Edited Resume Preview</h2>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-xs btn-sage" id="previewCleanBtn">Clean Final</button>
+          <button class="btn btn-xs" id="previewHighlightsBtn">Show Applied Highlights</button>
+          <button class="btn btn-xs" id="closePreviewBtn">Close</button>
+        </div>
+      </div>
+      <div class="preview-doc" id="previewDoc"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="small-note" id="previewStats"></span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sage" data-export-format="pdf">Download PDF</button>
+          <button class="btn" data-export-format="docx">Download DOCX</button>
+          <button class="btn" data-export-format="html">Download HTML</button>
+          <button class="btn" data-export-format="txt">Download TXT</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Centered Diagnosis Running Progress Modal -->
+  <div class="modal-backdrop" id="diagnosisProgressModal" hidden>
+    <div class="modal-card" id="diagnosisProgressCard" role="dialog" aria-modal="true" aria-labelledby="progTitle" tabindex="-1">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <h2 id="progTitle">Running Diagnosis</h2>
+          <span class="badge warn" id="progPassBadge">Pass 1 of 4</span>
+        </div>
+        <span class="metric-pill" id="progTimer">0s</span>
+      </div>
+      <div class="prog-headline" id="progHeadline">Step 1/3 — Indexing Resume</div>
+      <div class="small-note" id="progDetail">Preparing server-side analysis…</div>
+      <div class="prog-bar-wrap">
+        <div class="prog-bar-fill running" id="progBarFill" style="width:12%;"></div>
+      </div>
+      <div class="prog-checklist">
+        <div class="prog-row" id="progStep1">
+          <span>1. Indexing Resume</span>
+          <span class="badge" id="progStep1Badge">Pending</span>
+        </div>
+        <div class="prog-row" id="progStep2">
+          <span>2. Parsing JD Requirements</span>
+          <span class="badge" id="progStep2Badge">Pending</span>
+        </div>
+        <div class="prog-row" id="progStep3">
+          <span>3. Reconciling Gaps &amp; Draft Patches</span>
+          <span class="badge" id="progStep3Badge">Pending</span>
+        </div>
+      </div>
+      <div class="prog-error-box" id="progErrorBox" hidden></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <button class="btn" id="progHideBtn">Hide to Corner</button>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-sage" id="progRetryBtn" hidden>Retry Step</button>
+          <button class="btn" id="progCloseErrBtn" hidden>Close</button>
+          <button class="btn btn-new" id="progCancelBtn">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Centered Diagnosis Complete Modal Popup -->
+  <div class="modal-backdrop" id="diagnosisModal" hidden>
+    <div class="modal-card" id="diagnosisDialogCard" role="dialog" aria-modal="true" aria-labelledby="diagTitle" tabindex="-1">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <h2 id="diagTitle">Diagnosis Complete</h2>
+          <span class="badge ok" id="diagStatusBadge">Completed</span>
+        </div>
+        <button class="btn btn-xs" id="closeDiagXBtn">Close</button>
+      </div>
+      <div class="small-note" id="diagReasonText"></div>
+      <div class="diag-stats">
+        <div class="diag-stat is-match">
+          <div class="diag-num" id="diagMatchDelta">0% → 0%</div>
+          <div class="diag-label">Match %</div>
+        </div>
+        <div class="diag-stat is-new">
+          <div class="diag-num" id="diagNewCount">0</div>
+          <div class="diag-label">New (Red)</div>
+        </div>
+        <div class="diag-stat is-minor">
+          <div class="diag-num" id="diagMinorCount">0</div>
+          <div class="diag-label">Minor/Year (Yellow)</div>
+        </div>
+        <div class="diag-stat">
+          <div class="diag-num" id="diagGapsCount">0</div>
+          <div class="diag-label">Remaining Gaps</div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <label class="diag-check">
+          <input type="checkbox" id="suppressDiagModalChk" />
+          Don't show modal again this session
+        </label>
+        <div class="diag-actions">
+          <button class="btn btn-sage" id="diagReviewBtn">Review Changes</button>
+          <button class="btn btn-brass" id="diagNextPassBtn">Run Next Pass</button>
+          <button class="btn" id="diagPreviewBtn">Preview Resume</button>
+          <button class="btn" id="diagCloseBtn">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Polish Preview Modal -->
+  <div class="modal-backdrop" id="polishModal" hidden>
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2>Line Polish Preview</h2>
+        <button class="btn btn-xs" id="closePolishBtn">Cancel</button>
+      </div>
+      <div class="small-note" id="polishMeta"></div>
+      <div class="patch-diff"><strong>Before:</strong> <span id="polishBefore"></span></div>
+      <div class="patch-diff"><strong>After:</strong> <span id="polishAfter"></span></div>
+      <div class="badge-row" id="polishWarnings"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn" id="rejectPolishBtn">Reject</button>
+        <button class="btn btn-sage" id="applyPolishBtn">Apply to Line</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Google Sign-In Auth Gate (shown when Supabase OAuth is configured & user is signed out) -->
+  <div class="modal-backdrop auth-gate" id="authGateModal" hidden>
+    <div class="modal-card auth-card" role="dialog" aria-modal="true" aria-labelledby="authGateTitle">
+      <div class="brand-title" id="authGateTitle" style="font-size:26px;">RecruitDesk</div>
+      <div class="small-note">Sign in with Google to tailor resumes, run multi-pass JD alignment, and export clean .DOCX / .PDF files.</div>
+      <span class="badge ok" style="align-self:center;">Free Early-Access Trial Mode</span>
+      <button class="btn btn-google" id="googleSignInBtn">
+        <span class="google-g">G</span>
+        <span>Sign in with Google</span>
+      </button>
+      <div class="small-note" id="authGateStatus"></div>
+    </div>
+  </div>
+
+  <script src="/config.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
